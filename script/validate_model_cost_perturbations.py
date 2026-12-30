@@ -510,13 +510,13 @@ def soft_total_cost_from_probs(
     # R cost with variance - FIXED: removed -0.5 offset to match model
     # Model uses: dist.Normal(R_vector, R_vector ** 2 + 1e-2)
     # Model stores: deterministic("r_score", -r_score_), so cost = -log-prob (positive)
-    Rvar = np.maximum(Rv ** 2 + 1e-2, 1e-6)
+    Rvar = np.maximum(Rv ** 2 + 1e-2, 1e-6) ** 2  # squared std -> variance (Eq. 2)
     r_cost = 0.5 * np.sum(np.log(2 * np.pi * Rvar) + (zvec - Rv) ** 2 / Rvar)
     
     # SAINT score cost (S) - FIXED: removed -0.5 offset and fixed variance calculation
     # Model uses: dist.Normal(saint_vector, saint_std) where saint_std = 1.0 if SAINT < 0.01, else saint_vector ** 2 + 1e-2
     # Model stores: deterministic("s_score", -s_score_), so cost = -log-prob (positive)
-    Svar = np.where(Sv < 0.01, 1.0, np.maximum(Sv ** 2 + 1e-2, 1e-6))
+    Svar = np.where(Sv < 0.01, 1.0, np.maximum(Sv ** 2 + 1e-2, 1e-6) ** 2)  # squared std -> variance (Eq. 3)
     s_cost = 0.5 * np.sum(np.log(2 * np.pi * Svar) + (zvec - Sv) ** 2 / Svar)
     
     # Edge count constraint - FIXED: use model_data expected_edges and expected_edges_std
@@ -627,7 +627,7 @@ def run_perturbation_analysis(
     model_data,
     output_dir: Path,
     logger: logging.Logger,
-    reference_label: str = "true model",
+    reference_label: str = "reference model",
 ):
     """Run perturbation analysis and compute cost vs accuracy."""
     logger.info("=" * 60)
@@ -740,7 +740,7 @@ def plot_cost_vs_accuracy(
     logger: logging.Logger,
     rho: float,
     pval: float,
-    reference_label: str = "true model",
+    reference_label: str = "reference model",
 ):
     """Plot cost vs accuracy with separate subplots for each perturbation type."""
     logger.info("Generating plot...")
@@ -769,7 +769,7 @@ def plot_cost_vs_accuracy(
     title_fontsize = 24  # panel titles: Node Permutation, Edge Flipping, etc.
     
     # Publication-quality colors (accessible, distinct)
-    colors = ["#2E86AB", "#A23B72", "#F18F01", "#C73E1D", "#6A994E"]
+    colors = ["#2E86AB", "#A23B72", "#F18F01", "#C73E1D", "#6A994E", "#5E4AE3"]
     
     # Plot 1: Node Permutation
     ax = axes[0]

@@ -3,6 +3,7 @@ Cleaned version of model variations for Bayesian network inference.
 
 This module contains:
 - model23_n: Main production model for Bayesian network inference
+- model23_n_no_corr, model23_n_no_saint, model23_n_no_priors, model23_n_no_composites: Figure 4 ablations
 - Data loading and preprocessing functions
 - Helper utilities
 - MCMC execution functions
@@ -1035,6 +1036,22 @@ def model23_data_transformer(
     composite_table = composite_table_filtered
     
     # Step 1: Direct SAINT scores (bait-prey pairs)
+    # Production bait labels such as CBFBwt_MG132 are not network node names.
+    # Map those labels onto the bait proteins when those proteins are nodes, and
+    # keep bait-prey scores for indirect prey-prey SAINT even if the bait itself
+    # is outside the node set.
+    saint_bait_to_node = {
+        'CBFBwt_MG132': 'PEBB_HUMAN',
+        'CBFBvif_MG132': 'PEBB_HUMAN',
+        'CBFBmock_MG132': 'PEBB_HUMAN',
+        'CUL5wt_MG132': 'CUL5_HUMAN',
+        'CUL5vif_MG132': 'CUL5_HUMAN',
+        'CUL5mock_MG132': 'CUL5_HUMAN',
+        'ELOBwt_MG132': 'ELOB_HUMAN',
+        'ELOBvif_MG132': 'ELOB_HUMAN',
+        'ELOBmock_MG132': 'ELOB_HUMAN',
+        'LRR1mock_MG132': 'LRR1_HUMAN',
+    }
     saint_scores = {}
     bait_prey_scores = {}  # Store bait->prey scores for indirect calculation
     
@@ -1046,10 +1063,18 @@ def model23_data_transformer(
         # Skip self-interactions and zero scores (after filtering, shouldn't happen often)
         if bait == prey or msscore <= 0.0:
             continue
-        
-        # Get indices
-        if bait in name2node_idx and prey in name2node_idx:
-            i = name2node_idx[bait]
+        if prey not in name2node_idx:
+            continue
+
+        # Indirect SAINT uses every bait-prey score whose prey is a modeled node.
+        if bait not in bait_prey_scores:
+            bait_prey_scores[bait] = {}
+        if prey not in bait_prey_scores[bait] or msscore > bait_prey_scores[bait].get(prey, 0):
+            bait_prey_scores[bait][prey] = msscore
+
+        bait_node = bait if bait in name2node_idx else saint_bait_to_node.get(bait)
+        if bait_node in name2node_idx and bait_node != prey:
+            i = name2node_idx[bait_node]
             j = name2node_idx[prey]
             # Use upper triangle only (i < j)
             if i > j:
@@ -1058,13 +1083,6 @@ def model23_data_transformer(
             # Keep maximum SAINT score for each pair
             if pair not in saint_scores or msscore > saint_scores[pair]:
                 saint_scores[pair] = msscore
-            
-            # Store bait->prey mapping for indirect SAINT calculation
-            # Use original bait and prey names (not sorted indices)
-            if bait not in bait_prey_scores:
-                bait_prey_scores[bait] = {}
-            if prey not in bait_prey_scores[bait] or msscore > bait_prey_scores[bait].get(prey, 0):
-                bait_prey_scores[bait][prey] = msscore
     
     # Step 2: Calculate indirect SAINT scores for prey-prey pairs (OPTIONAL - can be disabled for speed)
     # If two prey proteins are both pulled down by the same bait with high SAINT scores,
@@ -2009,6 +2027,147 @@ def model23_n_no_priors(model_data):
     numpyro.deterministic("s_score", -s_score)
 
 
+def model23_n_no_composites_(model_data):
+    """
+    Model23_n without the composite connectivity restraint - for robustness testing.
+
+    Removed:
+    - Composite connectivity score (S_C)
+
+    Kept:
+    - SAINT scores
+    - Correlation constraints (r_z_score, r_score)
+    - Degree power-law prior
+    - Edge count constraint
+    - Z prior
+    """
+    (N, M, alpha, beta, composite_dict_p_is_1, composite_dict_norm_approx, R,
+     R0, null_dist, zero_clipped_null_log_like, disconectivity_distance,
+     max_distance, saint_max_pair_score_edgelist) = model23_unpack_model_data(model_data)
+
+    mu = 0.5
+    sigma = 1.0
+    diag_indices = jnp.diag_indices(N)
+
+    edge_filter_map = model_data.get('edge_filter_map', None)
+    M_original = model_data.get('M_original', M)
+
+    if edge_filter_map is not None:
+        R_padded = jnp.zeros(M_original)
+        saint_padded = jnp.zeros(M_original)
+        R_padded = R_padded.at[edge_filter_map].set(R)
+        saint_padded = saint_padded.at[edge_filter_map].set(saint_max_pair_score_edgelist)
+        flat2matrix_f = partial(flat2matrix, n=N)
+        R_pairwise_matrix = flat2matrix_f(R_padded)
+        saint_max_pair_score_pairwise_matrix = flat2matrix_f(saint_padded)
+    else:
+        flat2matrix_f = partial(flat2matrix, n=N)
+        R_pairwise_matrix = flat2matrix_f(R)
+        saint_max_pair_score_pairwise_matrix = flat2matrix_f(saint_max_pair_score_edgelist)
+
+    saint_max_pair_score_pairwise_matrix = saint_max_pair_score_pairwise_matrix.at[diag_indices].set(0)
+    R_pairwise_matrix = R_pairwise_matrix.at[diag_indices].set(0)
+
+    num_pairs = M
+    logging.info(f"Sampling z with shape ({num_pairs},)")
+    z = numpyro.sample('z', dist.Normal(mu, sigma).expand([num_pairs]).to_event(1))
+
+    aij = Z2A(z, N, edge_filter_map=edge_filter_map)
+    diag_indices = jnp.arange(aij.shape[0])
+    aij = aij.at[(diag_indices, diag_indices)].set(0)
+    aij = jnp.tril(aij, k=-1)
+    aij = aij + aij.T
+    degree = jnp.sum(aij, axis=1)
+
+    gamma = model_data.get('degree_gamma', 2.5)
+    degree_score = degree_powerlaw_logprob(degree, gamma=gamma, kmin=1.0)
+    degree_score = jnp.where(jnp.isfinite(degree_score), degree_score, -1e6)
+    numpyro.factor("degree_powerlaw_score_", degree_score)
+    numpyro.deterministic("degree_powerlaw_score", -degree_score)
+
+    z_probs = jax.nn.sigmoid(z)
+    n_edges = jnp.sum(z_probs)
+
+    hardcoded_expected_edges = model_data.get('hardcoded_expected_edges', None)
+    hardcoded_expected_edges_std = model_data.get('hardcoded_expected_edges_std', None)
+
+    if hardcoded_expected_edges is not None:
+        expected_edges = float(hardcoded_expected_edges)
+        expected_edges_std = float(hardcoded_expected_edges_std) if hardcoded_expected_edges_std is not None else expected_edges * 0.33
+        logging.info(f"Using hardcoded expected edges: {expected_edges:.1f} ± {expected_edges_std:.1f}")
+    else:
+        expected_edges = model_data.get('expected_edges', None)
+        expected_edges_std = model_data.get('expected_edges_std', None)
+
+        if expected_edges is None or expected_edges_std is None:
+            expected_edges = 300.0
+            expected_edges_std = 100.0
+            logging.warning(f"Expected edges not in model_data, using default: {expected_edges:.1f} ± {expected_edges_std:.1f}")
+
+    use_weak_edge_constraint = model_data.get('use_weak_edge_constraint', False)
+
+    if use_weak_edge_constraint:
+        expected_edges_scaled = M * 0.5
+        expected_edges_std_scaled = M * 10.0
+        logging.info(f"Using WEAK edge constraint (testing mode): mean={expected_edges_scaled:.1f}, std={expected_edges_std_scaled:.1f}")
+    else:
+        expected_edges_scaled = float(expected_edges)
+        expected_edges_std_scaled = float(expected_edges_std)
+        expected_edges_scaled = min(expected_edges_scaled, M * 0.95)
+        expected_edges_std_scaled = max(expected_edges_std_scaled, expected_edges_scaled * 0.15)
+        expected_edges_std_scaled = min(expected_edges_std_scaled, expected_edges_scaled * 0.50)
+        logging.info(f"Using data-driven edge constraint: expected={expected_edges_scaled:.1f} ± {expected_edges_std_scaled:.1f} edges (from {expected_edges:.1f} ± {expected_edges_std:.1f} binary edges)")
+
+    n_edges_restraint = dist.Normal(float(expected_edges_scaled), float(expected_edges_std_scaled))
+    n_edges_score = n_edges_restraint.log_prob(n_edges)
+    n_edges_score = jnp.where(jnp.isfinite(n_edges_score), n_edges_score, -1e6)
+    numpyro.factor("n_edges_score_", n_edges_score)
+    numpyro.deterministic("n_edges_score", -n_edges_score)
+    numpyro.deterministic("expected_edges", expected_edges)
+
+    if edge_filter_map is not None:
+        R_vector_full = R_pairwise_matrix[jnp.triu_indices(N, k=1)]
+        R_vector = R_vector_full[edge_filter_map]
+    else:
+        R_vector = R_pairwise_matrix[jnp.triu_indices(N, k=1)]
+    r_z_restraint = dist.Normal(R_vector, 2)
+    r_z_score = jnp.sum(r_z_restraint.log_prob(z))
+    r_z_score = jnp.where(jnp.isfinite(r_z_score), r_z_score, -1e6)
+    numpyro.factor("r_z_score_", r_z_score)
+    numpyro.deterministic("r_z_score", -r_z_score)
+
+    r_restraint = dist.Normal(R_vector, R_vector ** 2 + 1e-2)
+    r_score = jnp.sum(r_restraint.log_prob(z))
+    r_score = jnp.where(jnp.isfinite(r_score), r_score, -1e6)
+    numpyro.factor("r_score_", r_score)
+    numpyro.deterministic("r_score", -r_score)
+
+    # Composite connectivity score - REMOVED
+    logging.info("Skipping composite connectivity score (no_composites ablation)")
+
+    return saint_max_pair_score_pairwise_matrix, z
+
+
+def model23_n_no_composites(model_data):
+    """Model23_n without composite connectivity - adds SAINT score constraint."""
+    N = int(model_data["N"])
+    saint_max_pair_score_pairwise_matrix, z = model23_n_no_composites_(model_data)
+
+    edge_filter_map = model_data.get('edge_filter_map', None)
+    if edge_filter_map is not None:
+        saint_vector_full = saint_max_pair_score_pairwise_matrix[jnp.triu_indices(N, k=1)]
+        saint_vector = saint_vector_full[edge_filter_map]
+    else:
+        saint_vector = saint_max_pair_score_pairwise_matrix[jnp.triu_indices(N, k=1)]
+
+    saint_std = jnp.where(saint_vector < 0.01, 1.0, saint_vector ** 2 + 1e-2)
+    s_restraint = dist.Normal(saint_vector, saint_std)
+    s_score = jnp.sum(s_restraint.log_prob(z))
+    s_score = jnp.where(jnp.isfinite(s_score), s_score, -1e6)
+    numpyro.factor("s_score_", s_score)
+    numpyro.deterministic("s_score", -s_score)
+
+
 # ============================================================================
 # MODEL DISPATCHER
 # ============================================================================
@@ -2036,12 +2195,14 @@ def model_dispatcher(
     - model23_n_no_corr: Without correlation constraints
     - model23_n_no_saint: Without SAINT score constraint
     - model23_n_no_priors: Without degree and edge count priors
+    - model23_n_no_composites: Without composite connectivity restraint
     """
     model_map = {
         "model23_n": model23_n,
         "model23_n_no_corr": model23_n_no_corr,
         "model23_n_no_saint": model23_n_no_saint,
         "model23_n_no_priors": model23_n_no_priors,
+        "model23_n_no_composites": model23_n_no_composites,
     }
     
     if model_name not in model_map:

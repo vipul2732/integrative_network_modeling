@@ -258,6 +258,12 @@ def map_proteins_to_uniprot_batch(
     for p in proteins:
         mapping.setdefault(p, None)
 
+    # HIV-1 Vif is not a human gene symbol, so mygene leaves it unmapped.
+    # P69723 is the reviewed UniProt entry used by BioGRID and the PDB.
+    for key in ("vifprotein", "vifprotein_HUMAN"):
+        if key in mapping:
+            mapping[key] = "P69723"
+
     mapped = sum(1 for v in mapping.values() if not is_missing_uniprot(v))
     logger.info(f"Mapping complete: {mapped}/{len(mapping)} proteins mapped")
     return mapping

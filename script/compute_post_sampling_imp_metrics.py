@@ -550,7 +550,7 @@ def main() -> None:
     ap.add_argument(
         "--min-cluster-size-mixing",
         type=int,
-        default=50,
+        default=20,
         help="At each τ, only clusters with ≥ this many draws get a chain-mixing binomial test.",
     )
     ap.add_argument(

@@ -22,6 +22,7 @@ from community_binary_graph import (  # noqa: E402
     build_graph_from_main_cluster_binary,
     default_model_data_pkl,
     load_model_data,
+    node_display_label,
 )
 import numpy as np
 import matplotlib.pyplot as plt
@@ -417,7 +418,7 @@ def visualize_network_with_communities(
         for node in label_nodes:
             x, y = pos[node]
             ax.text(
-                x, y, node,
+                x, y, node_display_label(node),
                 fontsize=10,
                 fontweight="bold",
                 color="#1a1a1a",

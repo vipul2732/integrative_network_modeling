@@ -126,6 +126,7 @@ python extract_all_pairs.py \
 | Example seeds | 13, 42, 71 |
 | SAINT threshold ladder | 0.5, 0.6, 0.7, 0.8, 0.9, 1.0 |
 | Indirect SAINT | geometric mean of co-purified bait–prey scores, kept when both scores are at least 0.3 |
+| Direct SAINT | bait–prey scores, with tagged bait labels mapped onto the bait proteins when those proteins are network nodes |
 | Proteins modeled | top `max_proteins` by combined SAINT and multi-bait score (default 80) |
 | Consensus edge | posterior frequency at least 0.6 |
 
@@ -136,8 +137,9 @@ The score has five terms: AP-MS profile cosine similarity, a SAINT-derived inter
 | `model23_n_no_corr` | AP-MS profile similarity |
 | `model23_n_no_saint` | SAINT term |
 | `model23_n_no_priors` | degree and edge-density priors |
+| `model23_n_no_composites` | composite-connectivity restraint |
 
-`script/run_ablated_models.py` launches those three models from a base config.
+`script/run_ablated_models.py` launches the first three of those models from a base config.
 
 ## Outputs of one chain
 
@@ -157,8 +159,8 @@ The first JAX compilation for a new number of proteins is slow. Later chains wit
 These scripts assess a finished run:
 
 - `merge_and_analyze_convergence.py` — pool chains and plot sampling diagnostics
-- `sampling_precision_mixing.py` and `compute_post_sampling_imp_metrics.py` — sampling precision and model precision on the binary networks
-- `validate_model_cost_perturbations.py` — node permutation, edge flipping, Gaussian noise, and edge removal
+- `sampling_precision_mixing.py` and `compute_post_sampling_imp_metrics.py` — sampling precision and model precision on the binary networks. The chain-mixing test keeps clusters with at least 20 draws
+- `validate_model_cost_perturbations.py` — node permutation, edge flipping, Gaussian noise, and edge removal. AP-MS and SAINT costs use the squared standard-deviation terms from the sampling model
 - `compare_community_detection.py` — Louvain communities
 - `imp_integration.py` — optional export of high-probability edges as IMP restraints
 
